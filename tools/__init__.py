@@ -4,8 +4,10 @@ select_tools() sends only the tools a request needs. Fewer tokens per call =
 faster replies and no Groq free-tier rate-limit waits.
 """
 import re
+import time
 
 from . import career, documents, files, mail, notes, sheets, slides, system, web
+from .events import bus, summarize  # noqa: F401
 from .notes import memory_prompt  # noqa: F401
 
 _MODULES = [web, documents, slides, sheets, notes, files, system, career, mail]
@@ -131,8 +133,13 @@ def run_tool(name, args):
     if fn is None:
         return f"Unknown tool: {name}"
     print(f"[tool: {name}]")
+    call_id = bus.next_call_id()
+    bus.emit("tool", phase="start", call_id=call_id, name=name, args=summarize(args))
+    t0, ok = time.time(), True
     try:
-        return str(fn(args or {}))[:MAX_RESULT_CHARS]
+        result = str(fn(args or {}))[:MAX_RESULT_CHARS]
     except Exception as e:  # tool error LLM ke bole dey, program crash kore na
-        return f"Tool {name} failed: {e}"
-    
+        result, ok = f"Tool {name} failed: {e}", False
+    bus.emit("tool", phase="end", call_id=call_id, name=name, ok=ok, ms=int((time.time() - t0) * 1000),
+             result=result[:300])
+    return result

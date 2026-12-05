@@ -29,12 +29,13 @@ from dotenv import load_dotenv
 import openai
 from openai import OpenAI
 
-VERSION = "5.5"
+VERSION = "6.0"
 load_dotenv()
 
 from tools import memory_prompt, run_tool, select_tools  # noqa: E402
 from tools import common as tools_common  # noqa: E402
 from tools.career import bump_interview_turn, interview_active, pending_brief, set_interview  # noqa: E402
+from tools.events import bus  # noqa: E402
 from tools.files import recent_file_titles  # noqa: E402
 
 # ---------- Settings ----------
@@ -259,6 +260,9 @@ def local_whisper():
     return _local_model
 
 
+ABORT = object()   # record_until_silence: dashboard command ashche, recording chhere dilam
+
+
 def record_until_silence(wait_start=None, max_sec=None, silence_end=None):
     """Mic theke kotha record kore, chup hole thame. Kotha na bolle None.
     Ekta chhoto shobdo (click, fan) e shuru hoy na: porpor 2 chunk jor shobdo lage."""
@@ -272,8 +276,13 @@ def record_until_silence(wait_start=None, max_sec=None, silence_end=None):
     with sd.InputStream(samplerate=SAMPLE_RATE, channels=1,
                         dtype="float32", blocksize=chunk) as stream:
         while True:
+            if bus.has_command() or bus.shutdown or bus.muted:
+                return ABORT                      # dashboard theke command/mute ashle recording chhere dey
             data, _ = stream.read(chunk)
-            loud = float(np.sqrt(np.mean(data ** 2))) > SILENCE_THRESHOLD
+            rms = float(np.sqrt(np.mean(data ** 2)))
+            if bus.subscriber_count():            # dashboard er voice visualizer er jonno (10 bar/sec)
+                bus.emit("level", store=False, source="mic", value=round(min(1.0, rms * 6), 3))
+            loud = rms > SILENCE_THRESHOLD
             if not started:
                 pre.append(data)
                 loud_run = loud_run + 1 if loud else 0
@@ -563,14 +572,47 @@ def _say_fallback(text):
     subprocess.run(["say"], input=text, text=True)
 
 
+def _levels_from_wav(path, step=0.05):
+    """WAV theke prottek 50ms er loudness (0-1): dashboard er visualizer er jonno. Na parle faka list."""
+    import wave
+    try:
+        with wave.open(path) as w:
+            rate, channels, raw = w.getframerate(), w.getnchannels(), w.readframes(w.getnframes())
+        x = np.frombuffer(raw[: len(raw) // 2 * 2], dtype="<i2").astype(np.float32) / 32768.0
+        if channels > 1:
+            x = x[: len(x) // channels * channels].reshape(-1, channels).mean(axis=1)
+        size = max(1, int(rate * step))
+        out = [float(np.sqrt(np.mean(x[i:i + size] ** 2))) for i in range(0, len(x), size)]
+        peak = max(out) if out else 0.0
+        return [min(1.0, v / peak) for v in out] if peak > 0 else []
+    except Exception:
+        return []
+
+
 def _play(path, delete=True):
     try:
+        if bus.stop_flag:                       # dashboard theke "stop speaking" dile baki tukra gulo bajbe na
+            return
         if path.lower().endswith(".wav") and WAV_PLAYER == "afplay" and sys.platform == "darwin":
-            subprocess.run(["afplay", path], check=False)
+            levels = _levels_from_wav(path) if bus.subscriber_count() else []
+            proc = subprocess.Popen(["afplay", path])
+            t0, last = time.time(), -1
+            while proc.poll() is None:
+                if bus.stop_flag:
+                    proc.terminate()
+                    break
+                i = int((time.time() - t0) / 0.05)
+                if levels and i != last and i < len(levels):
+                    bus.emit("level", store=False, source="voice", value=round(levels[i], 3))
+                    last = i
+                time.sleep(0.02)
         else:
             pygame.mixer.music.load(path)
             pygame.mixer.music.play()
             while pygame.mixer.music.get_busy():
+                if bus.stop_flag:
+                    pygame.mixer.music.stop()
+                    break
                 time.sleep(0.05)
             pygame.mixer.music.unload()
     except pygame.error as e:
@@ -860,7 +902,154 @@ def make_wake():
         return None
 
 
-def main():
+class Conv:
+    """Ekta conversation er state (echo filter er jonno)."""
+
+    def __init__(self):
+        self.last_reply, self.last_user = "", ""
+
+
+def _abort_wait():
+    return bus.has_command() or bus.shutdown or bus.muted
+
+
+def _say(text, lang="en"):
+    """speak() + state/speech event."""
+    bus.clear_stop()
+    bus.set_state("speaking")
+    bus.emit("speech", phase="start", chars=len(text))
+    try:
+        speak(text, lang)
+    finally:
+        bus.emit("speech", phase="end")
+
+
+def handle_text(text, lang, conv, source="voice", t_stt=0.0):
+    """Ekta user message (voice ba dashboard text) handle kore reply deya. False hole conversation shesh."""
+    print(f"Tumi ({lang}): {text}")
+    bus.emit("transcript", role="user", text=text, lang=lang, source=source, stt_ms=int(t_stt * 1000))
+    if is_end_command(text):
+        _say("Goodbye, sir.", "en")
+        set_interview(False)
+        return False
+    if source == "voice" and is_echo(text, conv.last_reply, conv.last_user):
+        print("(Jarvis er nijer voice bhebe ignore kora holo)")
+        bus.emit("notice", level="info", message="Ignored: it sounded like Jarvis's own voice")
+        return True
+    bus.set_state("thinking")
+    try:
+        t2 = time.time()
+        reply = ask_llm(text, lang)
+        t_llm = time.time() - t2
+    except Exception as e:
+        print(f"LLM error: {e}")
+        if "429" in str(e) or "rate" in str(e).lower():
+            print("(Groq er free limit shesh: 1 minute opekkha koro, ba .env e LLM_MODEL=openai/gpt-oss-20b dao)")
+        print()
+        bus.emit("error", where="llm", message=str(e)[:300])
+        _say("Sorry, sir, I had a problem with that. Please try again.", "en")
+        return True
+    direction, shown = split_direction(reply)
+    if len(re.findall(r"\w+", shown)) < 2 or re.search(r"\b(the|a|an|to|of|and|with)$", shown.lower()):
+        shown = "Done, sir."                # model er bhanga reply ("[cheerful!]", "Playing the") hole
+        reply = (f"[{direction}] " if direction else "") + shown
+    links = find_links(shown)
+    unverified = [l for l in links if not tools_common.link_seen(l)]
+    if unverified:                          # model nijer banano link (example.com ...) dile ota dewa hobe na
+        print(f"(Dewa link verify hoyni, bad dilam: {unverified[0][:70]})")
+        bus.emit("notice", level="warn", message="Dropped a link that was not in any search result")
+        shown = "I couldn't verify a real link for that, sir. Want me to search again?"
+        reply = (f"[{direction}] " if direction else "") + shown
+        links = []
+    print("Jarvis" + (f" ({direction})" if direction else "") + f": {shown}")
+    if not links and re.search(r"clipboard", shown, re.I) and tools_common.LAST_LINKS:
+        links = [tools_common.LAST_LINKS[0]]      # model 'copied' bolechhe kintu link dey ni
+    if links and tools_common.copy_to_clipboard(links[0]):
+        print("(link clipboard e copy hoyeche: Cmd+V)")
+    spoken_reply = reply
+    if len(shown) > SPEAK_MAX_CHARS:
+        spoken_reply = (f"[{direction}] " if direction else "") + short_version(shown)
+    print(f"[time: stt {t_stt:.1f}s | llm {t_llm:.1f}s | tokens {_turn_tokens}]\n")
+    bus.emit("reply", role="assistant", text=shown, mood=direction, llm_ms=int(t_llm * 1000),
+             tokens=_turn_tokens, links=links[:3], spoken=spoken_reply != reply)
+    conv.last_reply, conv.last_user = shown, text
+    _say(spoken_reply, lang if lang in VOICES else "en")
+    if source == "voice":
+        time.sleep(1.2)
+    return True
+
+
+def _drain_commands(conv):
+    """Dashboard theke ashe command gulo handle kore. 'listen' / 'end' ferot dey (noile None)."""
+    result = None
+    while True:
+        cmd = bus.pop_command()
+        if cmd is None:
+            return result
+        kind = cmd.get("type")
+        if kind == "listen":
+            result = result or "listen"
+        elif kind == "end_conversation":
+            result = "end"
+        elif kind == "mute":
+            bus.set_muted(True)
+        elif kind == "unmute":
+            bus.set_muted(False)
+        elif kind == "text":
+            text = str(cmd.get("text", "")).strip()
+            if text and not handle_text(text, "en", conv, source="text"):
+                result = "end"
+
+
+def _run_conversation():
+    bus.clear_stop()
+    bus.set_state("speaking")
+    greet()
+    brief = pending_brief()
+    if brief:
+        print(f"Jarvis: {brief}")
+        _say(brief, "en")
+    time.sleep(0.3)
+    print("Conversation shuru. 'bye' bolle ba 15 sec chup thakle shesh hobe.\n")
+    conv = Conv()
+    while not bus.shutdown and not bus.muted:
+        if _drain_commands(conv) == "end":
+            break
+        bus.set_state("listening")
+        print("Shunchi...")
+        interview = interview_active()
+        audio = record_until_silence(45 if interview else None, 90 if interview else None,
+                                     2.5 if interview else None)
+        if audio is ABORT:
+            continue
+        if audio is None:
+            print("Kono kotha shunini, conversation shesh.\n")
+            set_interview(False)
+            break
+        bus.set_state("thinking")
+        t1 = time.time()
+        text, lang = transcribe(audio)
+        for _ in range(2):      # kotha majhe kete gele aro 4 sec shune jore dey
+            if not (text and looks_incomplete(text) and not is_end_command(text)):
+                break
+            print("(kotha shesh hoyni mone hocche, aro shunchi...)")
+            more = record_until_silence(4, 30)
+            if more is None or more is ABORT:
+                break
+            extra_text, _ = transcribe(more)
+            if not extra_text:
+                break
+            text = f"{text.rstrip(',')} {extra_text}"
+        t_stt = time.time() - t1
+        if not text:
+            continue
+        if not handle_text(text, lang, conv, "voice", t_stt):
+            break
+    bus.set_state("muted" if bus.muted else "idle")
+
+
+def run_forever():
+    """Engine loop. CLI (main) ar dashboard server (server.py) duto-i eta chalay."""
     if not os.getenv("TAVILY_API_KEY"):
         print("Note: TAVILY_API_KEY nei, web search off thakbe.\n")
     if STT_BACKEND == "local":
@@ -869,88 +1058,82 @@ def main():
     prepare_greetings()
     mode = "'Hey Jarvis' bolo" if wake else "Enter chapo"
     print(f"Jarvis v{VERSION} ready (speech: {STT_BACKEND}). {mode}. Bondho korte Ctrl+C.\n")
-    while True:
-        if wake:
-            print("Shunchi: 'Hey Jarvis' bolo...")
-            time.sleep(1.0)   # Jarvis er shesh shobder protidhwoni jeno wake word na dhore
-            wake.wait()
+    bus.info.update(version=VERSION, stt=STT_BACKEND, wake=bool(wake), llm_model=LLM_MODEL)
+    bus.emit("engine", status="ready", version=VERSION, wake=bool(wake))
+    bus.set_state("idle")
+    while not bus.shutdown:
+        action = _drain_commands(Conv())          # dashboard theke text/listen/mute
+        if bus.muted:
+            bus.set_state("muted")
+            time.sleep(0.2)
+            continue
+        if action != "listen":
+            if wake:
+                print("Shunchi: 'Hey Jarvis' bolo...")
+                time.sleep(1.0)   # Jarvis er shesh shobder protidhwoni jeno wake word na dhore
+                woke = wake.wait(abort=_abort_wait) if bus.server_mode else wake.wait()
+                if woke is False:                 # dashboard command ashche ba mute/shutdown
+                    continue
+                bus.emit("wake")
+            elif not bus.server_mode:
+                input("[Enter chapo] ")
+            else:
+                bus.set_state("idle")
+                time.sleep(0.2)
+                continue
+        _run_conversation()
+
+
+def main():
+    run_forever()
+
+
+# ---------------------------------------------------------------- settings (dashboard)
+TTS_BACKENDS = ("edge", "groq", "mac")
+GROQ_VOICES = ("autumn", "diana", "hannah", "austin", "daniel", "troy")
+EMOTION_MODES = ("auto", "on", "off")
+
+
+def get_settings():
+    """Dashboard e dekhanor jonno: bodlano jay emon setting + shudhu-porar tottho (key kokhono na)."""
+    return {
+        "tts_backend": TTS_BACKEND, "groq_voice": GROQ_TTS_VOICE, "emotion_tags": EMOTION_TAGS,
+        "speak_max_chars": SPEAK_MAX_CHARS,
+        "options": {"tts_backend": list(TTS_BACKENDS), "groq_voice": list(GROQ_VOICES),
+                    "emotion_tags": list(EMOTION_MODES), "speak_max_chars": [80, 2000]},
+        "info": {"version": VERSION, "llm_model": LLM_MODEL, "stt_backend": STT_BACKEND, "language": LANGUAGE,
+                 "wake_mode": WAKE_MODE, "edge_voice_en": VOICES["en"], "edge_voice_bn": VOICES["bn"],
+                 "has_llm_key": bool(os.getenv("LLM_API_KEY")), "has_tavily_key": bool(os.getenv("TAVILY_API_KEY")),
+                 "groq_voice_available": not _groq_tts_off},
+    }
+
+
+def apply_settings(patch):
+    """Chalu engine e setting bodlay. Vul value hole ValueError (kichui bodlay na)."""
+    global TTS_BACKEND, GROQ_TTS_VOICE, EMOTION_TAGS, SPEAK_MAX_CHARS, _groq_tts_off, _groq_cooldown_until
+    new = {}
+    for key, value in (patch or {}).items():
+        if key == "tts_backend" and value in TTS_BACKENDS:
+            new[key] = value
+        elif key == "groq_voice" and value in GROQ_VOICES:
+            new[key] = value
+        elif key == "emotion_tags" and value in EMOTION_MODES:
+            new[key] = value
+        elif key == "speak_max_chars" and isinstance(value, int) and not isinstance(value, bool) and 80 <= value <= 2000:
+            new[key] = value
         else:
-            input("[Enter chapo] ")
-        greet()
-        brief = pending_brief()
-        if brief:
-            print(f"Jarvis: {brief}")
-            speak(brief, "en")
-        time.sleep(0.3)
-        print("Conversation shuru. 'bye' bolle ba 15 sec chup thakle shesh hobe.\n")
-        last_reply, last_user = "", ""
-        while True:
-            print("Shunchi...")
-            interview = interview_active()
-            audio = record_until_silence(45 if interview else None, 90 if interview else None,
-                                         2.5 if interview else None)
-            if audio is None:
-                print("Kono kotha shunini, conversation shesh.\n")
-                set_interview(False)
-                break
-            t1 = time.time()
-            text, lang = transcribe(audio)
-            for _ in range(2):      # kotha majhe kete gele aro 4 sec shune jore dey
-                if not (text and looks_incomplete(text) and not is_end_command(text)):
-                    break
-                print("(kotha shesh hoyni mone hocche, aro shunchi...)")
-                more = record_until_silence(4, 30)
-                if more is None:
-                    break
-                extra_text, _ = transcribe(more)
-                if not extra_text:
-                    break
-                text = f"{text.rstrip(',')} {extra_text}"
-            t_stt = time.time() - t1
-            if not text:
-                continue
-            print(f"Tumi ({lang}): {text}")
-            if is_end_command(text):
-                speak("Goodbye, sir.", "en")
-                set_interview(False)
-                break
-            if is_echo(text, last_reply, last_user):
-                print("(Jarvis er nijer voice bhebe ignore kora holo)")
-                continue
-            try:
-                t2 = time.time()
-                reply = ask_llm(text, lang)
-                t_llm = time.time() - t2
-            except Exception as e:
-                print(f"LLM error: {e}")
-                if "429" in str(e) or "rate" in str(e).lower():
-                    print("(Groq er free limit shesh: 1 minute opekkha koro, ba .env e LLM_MODEL=openai/gpt-oss-20b dao)")
-                print()
-                speak("Sorry, sir, I had a problem with that. Please try again.", "en")
-                continue
-            direction, shown = split_direction(reply)
-            if len(re.findall(r"\w+", shown)) < 2 or re.search(r"\b(the|a|an|to|of|and|with)$", shown.lower()):
-                shown = "Done, sir."                # model er bhanga reply ("[cheerful!]", "Playing the") hole
-                reply = (f"[{direction}] " if direction else "") + shown
-            links = find_links(shown)
-            unverified = [l for l in links if not tools_common.link_seen(l)]
-            if unverified:                          # model nijer banano link (example.com ...) dile ota dewa hobe na
-                print(f"(Dewa link verify hoyni, bad dilam: {unverified[0][:70]})")
-                shown = "I couldn't verify a real link for that, sir. Want me to search again?"
-                reply = (f"[{direction}] " if direction else "") + shown
-                links = []
-            print("Jarvis" + (f" ({direction})" if direction else "") + f": {shown}")
-            if not links and re.search(r"clipboard", shown, re.I) and tools_common.LAST_LINKS:
-                links = [tools_common.LAST_LINKS[0]]      # model 'copied' bolechhe kintu link dey ni
-            if links and tools_common.copy_to_clipboard(links[0]):
-                print("(link clipboard e copy hoyeche: Cmd+V)")
-            spoken_reply = reply
-            if len(shown) > SPEAK_MAX_CHARS:
-                spoken_reply = (f"[{direction}] " if direction else "") + short_version(shown)
-            print(f"[time: stt {t_stt:.1f}s | llm {t_llm:.1f}s | tokens {_turn_tokens}]\n")
-            last_reply, last_user = shown, text
-            speak(spoken_reply, lang if lang in VOICES else "en")
-            time.sleep(1.2)
+            raise ValueError(f"invalid setting: {key}={value!r}")
+    if "tts_backend" in new:
+        TTS_BACKEND = new["tts_backend"]
+        if TTS_BACKEND == "groq":
+            _groq_tts_off, _groq_cooldown_until = False, 0.0     # abar chesta kori
+    if "groq_voice" in new:
+        GROQ_TTS_VOICE = new["groq_voice"]
+    if "emotion_tags" in new:
+        EMOTION_TAGS = new["emotion_tags"]
+    if "speak_max_chars" in new:
+        SPEAK_MAX_CHARS = new["speak_max_chars"]
+    return new
 
 
 if __name__ == "__main__":
@@ -958,5 +1141,3 @@ if __name__ == "__main__":
         main()
     except KeyboardInterrupt:
         print("\nBye!")
-
-        

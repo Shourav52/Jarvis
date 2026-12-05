@@ -89,8 +89,9 @@ class WakeWord:
         if self.model is None:
             raise RuntimeError(f"hey_jarvis model load hoyni: {last_err}")
 
-    def wait(self):
-        """'Hey Jarvis' na shona porjonto opekkha kore. Ctrl+C dile KeyboardInterrupt."""
+    def wait(self, abort=None):
+        """'Hey Jarvis' na shona porjonto opekkha kore. Ctrl+C dile KeyboardInterrupt.
+        abort() true hole (dashboard command ashche) False ferot dey, noile True."""
         try:
             self.model.reset()
         except Exception:
@@ -98,11 +99,12 @@ class WakeWord:
         with sd.InputStream(samplerate=SAMPLE_RATE, channels=1, dtype="int16",
                             blocksize=FRAME) as stream:
             while True:
+                if abort is not None and abort():
+                    return False
                 data, _ = stream.read(FRAME)
                 scores = self.model.predict(np.asarray(data).flatten())
                 best = max(scores.values()) if scores else 0.0
                 if DEBUG and best > 0.2:
-                    
                     print(f"(wake score {best:.2f})")
                 if best >= THRESHOLD:
                     return True

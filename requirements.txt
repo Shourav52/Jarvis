@@ -15,3 +15,10 @@ scipy
 scikit-learn
 tqdm
 # Wake word (Python 3.12+ e alada install): pip install --no-deps openwakeword
+
+# Dashboard server (v6.0)
+fastapi
+uvicorn[standard]
+pydantic
+psutil
+httpx
