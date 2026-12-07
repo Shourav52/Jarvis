@@ -41,7 +41,7 @@ from tools.files import recent_file_titles  # noqa: E402
 # ---------- Settings ----------
 SAMPLE_RATE = 16000
 CHUNK_SEC = 0.1
-SILENCE_THRESHOLD = 0.015   # mic khub sensitive/kom hole eta change koro
+SILENCE_THRESHOLD = float(os.getenv("MIC_THRESHOLD", "0.015"))   # .env e MIC_THRESHOLD=0.008 dile kom shobdo o dhore
 SILENCE_END_SEC = 2.0       # eto sec chup thakle recording shesh
 WAIT_START_SEC = 15         # eto sec er moddhe kotha na bolle conversation shesh
 MAX_RECORD_SEC = 30
@@ -305,13 +305,13 @@ HALLUCINATIONS = ("thanks for watching", "thank you for watching", "see you next
                   "subscribe", "please like", "subtitles by")
 
 
-def is_hallucination(text):
+def is_hallucination(text, check_script=True):
     """Whisper chup/noise e 'Thanks for watching, Bye bye bye' er moto vul text banay."""
     low = text.lower()
     if any(h in low for h in HALLUCINATIONS):
         return True
     letters = [c for c in text if c.isalpha()]
-    if LANGUAGE == "en" and letters and sum(ord(c) > 127 for c in letters) / len(letters) > 0.1:
+    if check_script and LANGUAGE == "en" and letters and sum(ord(c) > 127 for c in letters) / len(letters) > 0.1:
         return True  # English bola hocche, kintu text onno bhashar (noise theke)
     return bool(re.search(r"\b([a-z']+)\b(?:[\s.,!?]+\1\b){3,}", low))  # 'bye bye bye bye'
 
@@ -338,16 +338,18 @@ def whisper_prompt():
     return (WHISPER_HINT + extra)[:700]
 
 
-def transcribe_groq(samples):
+def transcribe_groq(samples, retry=False):
     kwargs = dict(
         model=GROQ_STT_MODEL,
         file=("speech.wav", _wav_bytes(samples), "audio/wav"),
-        prompt=whisper_prompt(),
         temperature=0,
         response_format="verbose_json",
     )
-    if LANGUAGE:
-        kwargs["language"] = LANGUAGE
+    if not retry:
+        kwargs["prompt"] = whisper_prompt()
+        if LANGUAGE:
+            kwargs["language"] = LANGUAGE
+    # retry: prompt ar fixed language chhara (prompt/language er karone Whisper majhe majhe khali dey)
     r = client.audio.transcriptions.create(**kwargs)
     text = (getattr(r, "text", "") or "").strip()
     name = str(getattr(r, "language", None) or LANGUAGE or "en").lower()
@@ -365,14 +367,25 @@ def transcribe_local(samples):
 def transcribe(audio):
     """Audio -> (text, language code)."""
     samples = audio.flatten().astype(np.float32)
+    retried = False
     if STT_BACKEND == "groq":
         try:
             text, lang = transcribe_groq(samples)
+            if not text and len(samples) > SAMPLE_RATE * 0.8:
+                retried = True
+                text, lang = transcribe_groq(samples, retry=True)
+                if text:
+                    print(f"(prothom bare khali, prompt chhara dhorlo: {text[:60]})")
         except Exception as e:
             print(f"(Groq STT error: {e} | local Whisper use hocche)")
             text, lang = transcribe_local(samples)
     else:
         text, lang = transcribe_local(samples)
+    if retried and text and lang != "en" and lang in LANG_NAMES:
+        if is_hallucination(text, check_script=False):
+            print(f"(noise ignore kora holo: {text[:60]})")
+            return "", lang
+        return fix_stt(text), lang
     if text and is_hallucination(text):
         print(f"(noise ignore kora holo: {text[:60]})")
         text = ""
@@ -703,7 +716,7 @@ def clean_reply(text):
     if re.search(r"[.\u2026]{6,}", text) and "\n\n" in text:
         text = [p for p in re.split(r"\n\s*\n", text) if p.strip()][-1]
     text = re.split(r"\b(?:User|Assistant|System):", text)[0]
-    text = re.split(r"(?<=[a-z0-9\u201d\u2019\x22')][.!?])(?=[A-Z]['\u2019]?[a-z])", text)[0]   # "done.Got it" -> "done."
+    text = re.split(r"(?:(?<=[a-z0-9\u201d\u2019\x22')][.!?])|(?<=[A-Z]{2}[.!?]))(?=[A-Z]['\u2019]?[a-z])", text)[0]   # "done.Got it" / "VA.Today" -> prothom ongsho
     dup = re.fullmatch(r"(.{20,}?)\s*\1", text, re.S)                 # ek-i lekha duibar
     if dup:
         text = dup.group(1)
@@ -1042,6 +1055,9 @@ def _run_conversation():
             text = f"{text.rstrip(',')} {extra_text}"
         t_stt = time.time() - t1
         if not text:
+            print(f"(STT khali: {len(audio) / SAMPLE_RATE:.1f}s record, peak {float(np.max(np.abs(audio))):.3f}, "
+                  f"threshold {SILENCE_THRESHOLD}. Bujhte parini, abar bolo)")
+            bus.emit("notice", level="warn", message="Could not understand the audio, please repeat")
             continue
         if not handle_text(text, lang, conv, "voice", t_stt):
             break
@@ -1141,3 +1157,4 @@ if __name__ == "__main__":
         main()
     except KeyboardInterrupt:
         print("\nBye!")
+        
