@@ -75,12 +75,18 @@ GROUPS = {
                "asked. Say file NAMES only, never read a full path aloud. If nothing matches, say so and ask "
                "for another word from the name."),
     "career": dict(
-        pattern=r"\b(cover letter|tailor\w*|jobs?|apply|applied|applying|applications?|e-?mail|interview|"
+        pattern=r"\b(cover letter|tailor\w*|resume|cv|jobs?|apply|applied|applying|applications?|e-?mail|interview|"
                 r"linkedin|follow-?ups?|hiring|internships?|vacanc\w+|recruiter|draft)\b",
-        tools=["write_cover_letter", "tailor_resume", "write_job_email", "write_linkedin_post", "find_jobs",
+        tools=["write_cover_letter", "tailor_resume", "edit_resume", "write_job_email", "write_linkedin_post", "find_jobs",
                "log_application", "list_applications", "update_application", "export_applications",
                "interview_mode", "prepare_email", "send_pending_email", "open_email_draft"],
-        prompt="- Career: write_cover_letter, tailor_resume, write_job_email, write_linkedin_post write the "
+        prompt="- edit_resume: to add, remove or change anything in the user's resume (e.g. 'remove the X project and add "
+               "Y'). Pass what to change in `changes`, and in `details` everything known about a new project (name, "
+               "purpose, tech stack) from this conversation or files you read. If you lack details for a new item, "
+               "read_file the project's README first, or ask ONE short question. NEVER say a resume or any file was "
+               "saved, updated, created or opened unless a tool result in THIS turn says so. Files Jarvis creates are in "
+               "the documents folder, never 'Downloads'. You cannot edit a Word or PDF file in place.\n"
+               "- Career: write_cover_letter, tailor_resume, write_job_email, write_linkedin_post write the "
                "document themselves from the user's resume. job = a link, the word 'clipboard' (user copied the "
                "job text), or a short description. Format docx unless the user says pdf. After one of them reply "
                "with ONE short sentence, mentioning any gaps it returns. Never invent experience. "

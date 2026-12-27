@@ -228,7 +228,8 @@ def build_system_prompt(lang="en", extra=""):
         "- Long answers (steps, lists, explanations): start with a one-sentence summary; only the first sentences "
         "are spoken, the full text appears on screen.\n"
         "- Never invent facts about the user's day, plans or schedule: check with list_tasks or say you don't "
-        "know. Never promise something (a reminder, a message) unless a tool really did it.\n"
+        "know. Never promise something (a reminder, a message) unless a tool really did it. Never say you saved, created, "
+        "updated or opened a file unless a tool result in this turn confirmed it.\n"
         "- The user's speech is transcribed automatically and may contain mistakes. If a request "
         "makes no sense, ask ONE short question instead of guessing.\n"
         "Tools:\n"
@@ -338,6 +339,27 @@ def whisper_prompt():
     return (WHISPER_HINT + extra)[:700]
 
 
+def _seg(s, key, default=0.0):
+    v = s.get(key, default) if isinstance(s, dict) else getattr(s, key, default)
+    return default if v is None else v
+
+
+def _speech_text(r):
+    """Whisper 'kotha nei' bole mone korle ja bole (Ciao!, Top., Mlis.) segment bad dey."""
+    text = (getattr(r, "text", "") or "").strip()
+    segs = getattr(r, "segments", None) or []
+    if not segs:
+        return text
+    keep, dropped = [], []
+    for s in segs:
+        junk = _seg(s, "no_speech_prob") > 0.6 and _seg(s, "avg_logprob") < -1.0
+        (dropped if junk else keep).append(s)
+    if not dropped:
+        return text
+    print(f"(shobdo noise bhebe bad: {' '.join(str(_seg(s, 'text', '')).strip() for s in dropped)[:60]})")
+    return " ".join(str(_seg(s, "text", "")).strip() for s in keep).strip()
+
+
 def transcribe_groq(samples, retry=False):
     kwargs = dict(
         model=GROQ_STT_MODEL,
@@ -351,7 +373,7 @@ def transcribe_groq(samples, retry=False):
             kwargs["language"] = LANGUAGE
     # retry: prompt ar fixed language chhara (prompt/language er karone Whisper majhe majhe khali dey)
     r = client.audio.transcriptions.create(**kwargs)
-    text = (getattr(r, "text", "") or "").strip()
+    text = _speech_text(r)
     name = str(getattr(r, "language", None) or LANGUAGE or "en").lower()
     return text, LANG_CODES.get(name, name[:2])
 
@@ -786,6 +808,24 @@ def _trim_history():
 
 _carry = set()
 
+WRITER_TOOLS = {"create_document", "create_presentation", "create_spreadsheet", "tailor_resume", "edit_resume",
+                "write_cover_letter", "write_job_email", "write_linkedin_post", "export_applications",
+                "open_file", "open_folder"}
+FILE_CLAIM = re.compile(
+    r"(?:\bI['\u2019]?ve\s+|\bI have\s+|\bI\s+|^|[.!?]\s+)"
+    r"(saved|created|updated|drafted|generated|added|opened)\b[^.!?]{0,90}"
+    r"\b(resume|cv|document|docx|pdf|file|letter|spreadsheet|presentation|slides?|version|folder)\b",
+    re.I | re.M)
+
+
+def _file_tool_ran(start):
+    """Ei proshne file banano/kholar kono tool shotti-i chalechhe kina."""
+    for m in history[start:]:
+        for tc in m.get("tool_calls") or []:
+            if tc["function"]["name"] in WRITER_TOOLS:
+                return True
+    return False
+
 
 def ask_llm(user_text, lang="en"):
     global _carry, _turn_tokens
@@ -839,6 +879,11 @@ def ask_llm(user_text, lang="en"):
                 retried = True
                 continue  # model faka uttor dile ekbar abar chesta
             break
+        if FILE_CLAIM.search(reply) and not _file_tool_ran(start):
+            print(f"(mithhe file-dabi atkano holo: {reply[:80]})")
+            bus.emit("notice", level="warn", message="Blocked a reply that claimed a file change no tool made")
+            reply = ("Sorry, sir, I haven't actually changed or saved any file. "
+                     "Tell me once more what you want and I'll do it properly.")
         history.append({"role": "assistant", "content": reply})
         _compact_turn(start)
         _trim_history()
@@ -1157,4 +1202,5 @@ if __name__ == "__main__":
         main()
     except KeyboardInterrupt:
         print("\nBye!")
+
         

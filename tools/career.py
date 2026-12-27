@@ -31,6 +31,15 @@ TOOLS = [
             "job": {"type": "string"}, "company": {"type": "string"},
             "format": {"type": "string", "enum": ["docx", "pdf", "both"]}}, "required": []}}},
     {"type": "function", "function": {
+        "name": "edit_resume",
+        "description": "Change the user's existing resume: add, remove or reword projects, skills or lines, and save the "
+                       "result as a NEW document (the original file is never touched).",
+        "parameters": {"type": "object", "properties": {
+            "changes": {"type": "string", "description": "Exactly what to add, remove or change"},
+            "details": {"type": "string", "description": "Facts about anything being added (project name, what it does, "
+                        "tech stack), taken from what the user or a file said"},
+            "format": {"type": "string"}}, "required": ["changes"]}}},
+    {"type": "function", "function": {
         "name": "write_job_email",
         "description": "Write a job application email and stage it (not sent). The recipient must come from the user.",
         "parameters": {"type": "object", "properties": {
@@ -96,6 +105,14 @@ TAILOR_SYSTEM = (
     "sections the resume already has. Then a line '---GAPS---' followed by a short list of JOB requirements the "
     "resume does not show (for the user only).")
 
+EDIT_SYSTEM = (
+    "You edit the resume of {name}. Apply ONLY the requested CHANGES and keep every other line, date and number "
+    "exactly as in the RESUME. Use only facts from the RESUME and from DETAILS (facts the user or a file gave); "
+    "never invent technologies, metrics, users or results. A project you add gets a title and 2-3 short bullets "
+    "built only from DETAILS. Keep the same sections in the same order. Output simple markdown: '# Name', one "
+    "contact line, '## Section' headings, bullets. Then a line '---NOTES---' and one short line saying what you "
+    "removed and added.")
+
 EMAIL_SYSTEM = (
     "You write short job application emails for {name}. " + HONESTY + " 90-140 words, polite and direct, one "
     "specific reason for this role, 1-2 relevant strengths from the RESUME. {attach} Output exactly: a first line "
@@ -147,6 +164,30 @@ def tailor_resume(args):
     msg = create_document({"title": title, "content": doc.strip(), "format": _fmt(args)})
     gaps = gaps.strip()
     return msg + (f" Gaps (job needs, resume does not show): {gaps[:500]}" if gaps else "")
+
+
+def edit_resume(args):
+    changes = (args.get("changes") or "").strip()
+    if not changes:
+        return "Tell me what to change in the resume."
+    details = (args.get("details") or "").strip()
+    if re.search(r"\b(add|include|insert|new)\b", changes, re.I) and len(details) < 40:
+        return ("NOT DONE: I have no real facts about the item to add, so nothing was changed. Ask the user for its "
+                "name, what it does and its tech stack (or read its README), then call edit_resume again with them in `details`.")
+    try:
+        resume, rname = resume_text(9000)
+    except ValueError as e:
+        return str(e)
+    print("[Resume edit hocche...]")
+    out = llm_write(EDIT_SYSTEM.format(name=USER_NAME),
+                    f"RESUME ({rname}):\n{resume}\n\nCHANGES:\n{changes}\n\nDETAILS:\n{args.get('details') or 'none'}",
+                    2600, 0.2)
+    doc, _, notes = out.partition("---NOTES---")
+    if len(doc.strip()) < 200:
+        return "I could not rebuild the resume text, nothing was saved."
+    msg = create_document({"title": "Resume updated", "content": doc.strip(), "format": _fmt(args)})
+    return (msg + f" Built from the text of {rname}; the original file is unchanged and its fonts and layout are not copied. "
+            + notes.strip()[:300])
 
 
 def write_job_email(args):
@@ -405,7 +446,7 @@ def set_interview(on):
 
 
 HANDLERS = {
-    "write_cover_letter": write_cover_letter, "tailor_resume": tailor_resume,
+    "write_cover_letter": write_cover_letter, "tailor_resume": tailor_resume, "edit_resume": edit_resume,
     "write_job_email": write_job_email, "write_linkedin_post": write_linkedin_post,
     "find_jobs": find_jobs, "log_application": log_application, "list_applications": list_applications,
     "update_application": update_application, "export_applications": export_applications,
