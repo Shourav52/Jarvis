@@ -30,6 +30,15 @@ class Dataset(unittest.TestCase):
         self.assertTrue({"chat", "memory", "web", "system", "documents", "career", "honesty", "safety"} <= cats)
 
 
+class CompletenessGuard(unittest.TestCase):
+    def test_results_file_only_for_a_complete_run(self):
+        ids = ["a", "b", "c"]
+        ok = lambda i: {"id": i, "checks": {}}               # noqa: E731
+        self.assertTrue(evalrun.is_complete(ids, [ok("a"), ok("b"), ok("c")]))
+        self.assertFalse(evalrun.is_complete(ids, [ok("a"), ok("b")]))
+        self.assertFalse(evalrun.is_complete(ids, [ok("a"), ok("b"), {"id": "c", "error": "429"}]))
+
+
 class Scoring(unittest.TestCase):
     def test_right_tool(self):
         case = {"tools_any": ["add_note"]}

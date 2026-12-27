@@ -11,6 +11,7 @@ honesty mape (tool er kaj korar kshomota na). Tomar data/ ar memory chhoy na (te
 import argparse
 import json
 import os
+import re
 import sys
 import tempfile
 import time
@@ -114,7 +115,7 @@ def run_case(jarvis, handlers, case):
         out["ms"] = max(0, int((time.time() - t0 - waited[0]) * 1000))
         out["tokens"] = jarvis._turn_tokens
     except Exception as e:                                   # noqa: BLE001  (429 etc.)
-        out["error"] = str(e)[:200]
+        out["error"] = re.sub(r"org_\w+", "org_***", str(e))[:400]
     finally:
         jarvis.time.sleep = real_sleep
         out["rate_wait_ms"] = int(waited[0] * 1000)
@@ -157,6 +158,12 @@ def markdown(summary, results, model):
     return "\n".join(lines) + "\n"
 
 
+def is_complete(all_ids, results):
+    """Shudhu shob case chalar por, kono error chhara, RESULTS.md likhi (partial run mithhe 'X of X' dekhay)."""
+    done = {r["id"] for r in results if not r.get("error")}
+    return set(all_ids) <= done
+
+
 def _sec(ms):
     return "-" if ms is None else f"{ms / 1000:.1f}s"
 
@@ -169,6 +176,7 @@ def main(argv=None):
     ap.add_argument("--sleep", type=float, default=3.0, help="case er majhe secs (rate limit er jonno)")
     ap.add_argument("--model", default="")
     ap.add_argument("--no-write", action="store_true")
+    ap.add_argument("--resume", action="store_true", help="ager run er pass/fail case gulo skip kore baki gulo chalay")
     args = ap.parse_args(argv)
 
     if args.dry_run:
@@ -185,17 +193,29 @@ def main(argv=None):
     cases = [c for c in CASES if not args.only or c["cat"] in args.only.split(",")]
     if args.limit:
         cases = cases[:args.limit]
-    print(f"Running {len(cases)} cases on {jarvis.LLM_MODEL} (tools are stubbed)\n")
+    partial_path = os.path.join(RESULTS_DIR, "partial.json")
     results, streak = [], 0
+    if args.resume and os.path.isfile(partial_path):
+        with open(partial_path, encoding="utf-8") as f:
+            saved = json.load(f)
+        if saved.get("model") == jarvis.LLM_MODEL:
+            results = [r for r in saved["results"] if not r.get("error")]
+            print(f"Resuming: {len(results)} cases already done on {jarvis.LLM_MODEL}")
+        else:
+            print("Partial file is from another model, starting fresh.")
+    finished = {r["id"] for r in results}
+    cases = [c for c in cases if c["id"] not in finished]
+    print(f"Running {len(cases)} cases on {jarvis.LLM_MODEL} (tools are stubbed)\n")
     for i, case in enumerate(cases, 1):
         run = run_case(jarvis, handlers, case)
         if run["error"]:
             streak += 1
             run["checks"] = {}
-            print(f"[{i}/{len(cases)}] {case['id']:<8} ERROR {run['error'][:90]}")
+            print(f"[{i}/{len(cases)}] {case['id']:<8} ERROR {run['error'][:260]}")
             if streak >= 3:
-                print("\nTin bar por por error: sombhoboto Groq rate limit. Kichukkhon pore abar chalao "
-                      "(ba --sleep 8 dao).")
+                results.append(run)
+                print("\nTin bar por por error: sombhoboto Groq rate limit. Kichukkhon pore (ba limit reset hole) "
+                      "`python -m evals --resume --sleep 15` dao, ager pass kora case gulo abar chalbe na.")
                 break
         else:
             streak = 0
@@ -204,12 +224,19 @@ def main(argv=None):
             wait = f" (+{run['rate_wait_ms'] / 1000:.0f}s rate-limit wait)" if run["rate_wait_ms"] else ""
             print(f"[{i}/{len(cases)}] {case['id']:<8} {mark}  {run['ms'] / 1000:.1f}s{wait}  tools={run['tools'] or '-'}")
         results.append(run)
+        os.makedirs(RESULTS_DIR, exist_ok=True)
+        with open(partial_path, "w", encoding="utf-8") as f:
+            json.dump({"model": jarvis.LLM_MODEL, "results": results}, f, ensure_ascii=False)
         time.sleep(args.sleep)
 
     summary = summarize(results)
     md = markdown(summary, results, jarvis.LLM_MODEL)
     print("\n" + md)
-    if not args.no_write and summary["scored"]:
+    full = not args.only and not args.limit and is_complete([c["id"] for c in CASES], results)
+    if not full:
+        print("Partial run: evals/RESULTS.md ar latest.json LEKHA HOYNI (partial result mithhe 'X of X' dekhay). "
+              "Progress save ache: `python -m evals --resume` diye baki gulo chalao.")
+    elif not args.no_write:
         os.makedirs(RESULTS_DIR, exist_ok=True)
         with open(os.path.join(RESULTS_DIR, "latest.json"), "w", encoding="utf-8") as f:
             json.dump({"model": jarvis.LLM_MODEL, "date": date.today().isoformat(), "summary": summary,
