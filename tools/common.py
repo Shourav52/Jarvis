@@ -68,6 +68,7 @@ def link_seen(link):
     return any(l == u or l.startswith(u) or u.startswith(l) for u in SEEN_LINKS if u)
 LLM = None             # OpenAI-compatible client
 LLM_MODEL = ""
+LLM_FALLBACK_MODEL = ""   # jarvis.py set kore: boro model er daily limit sesh hole ei model
 TURN = 0               # prottek user proshne +1 (email "yes" approval er jonno)
 LAST_USER_TEXT = ""
 
@@ -106,9 +107,13 @@ def llm_write(system, user, max_tokens=1800, temperature=0.5):
             if "reasoning" in msg.lower() and "extra_body" in kw:
                 kw.pop("extra_body")
                 continue
-            m = re.search(r"try again in (?:(\d+)m)?([\d.]+)s", msg)
+            m = re.search(r"try again in (?:(\d+)h)?(?:(\d+)m)?([\d.]+)s", msg)
             if m and attempt < 2 and ("429" in msg or "rate" in msg.lower()):
-                wait = int(m.group(1) or 0) * 60 + float(m.group(2))
+                wait = int(m.group(1) or 0) * 3600 + int(m.group(2) or 0) * 60 + float(m.group(3))
+                if wait > 25 and LLM_FALLBACK_MODEL and kw["model"] != LLM_FALLBACK_MODEL:
+                    print(f"({kw['model']} er limit sesh. Ekhon {LLM_FALLBACK_MODEL} e likhchhi)")
+                    kw["model"] = LLM_FALLBACK_MODEL
+                    continue
                 if wait <= 25:
                     print(f"(Groq rate limit: {wait:.0f}s opekkha...)")
                     time.sleep(wait + 0.5)

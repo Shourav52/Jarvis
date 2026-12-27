@@ -110,7 +110,14 @@ client = OpenAI(
 RATE_LIMIT = getattr(openai, "RateLimitError", ())
 
 LLM_MODEL = os.getenv("LLM_MODEL", "openai/gpt-oss-120b")
+# Free tier e protita model er alada daily limit ache (jemon 100 requests/day). Boro model er limit sesh hole
+# chhoto model e nijei chole jay. Bondho korte .env e LLM_FALLBACK_MODEL=none
+LLM_FALLBACK_MODEL = os.getenv("LLM_FALLBACK_MODEL", "openai/gpt-oss-20b" if LLM_MODEL == "openai/gpt-oss-120b" else "")
+if LLM_FALLBACK_MODEL.lower() in ("none", "off", "0") or LLM_FALLBACK_MODEL == LLM_MODEL:
+    LLM_FALLBACK_MODEL = ""
+_primary_blocked_until = 0.0
 tools_common.LLM_MODEL = LLM_MODEL
+tools_common.LLM_FALLBACK_MODEL = LLM_FALLBACK_MODEL
 tools_common.LLM = client
 # Groq key thakle Groq er Whisper (onek bhalo accuracy, druto). Nahole local.
 STT_BACKEND = os.getenv(
@@ -755,15 +762,17 @@ _turn_tokens = 0
 
 
 def _retry_seconds(msg):
-    m = re.search(r"try again in (?:(\d+)m)?([\d.]+)s", msg)
+    m = re.search(r"try again in (?:(\d+)h)?(?:(\d+)m)?([\d.]+)s", msg)
     if not m:
         return 6.0
-    return int(m.group(1) or 0) * 60 + float(m.group(2))
+    return int(m.group(1) or 0) * 3600 + int(m.group(2) or 0) * 60 + float(m.group(3))
 
 
 def _chat(**kw):
     """Rate limit hole terminal e dekhaye opekkha kore (age chup kore atke thakto)."""
-    global _turn_tokens
+    global _turn_tokens, _primary_blocked_until
+    if LLM_FALLBACK_MODEL and kw.get("model") == LLM_MODEL and time.time() < _primary_blocked_until:
+        kw = {**kw, "model": LLM_FALLBACK_MODEL}          # boro model er limit ekhono sesh, shorashori chhoto ta
     for attempt in range(3):
         try:
             resp = client.chat.completions.create(**kw)
@@ -772,6 +781,13 @@ def _chat(**kw):
             return resp
         except RATE_LIMIT as e:
             wait = _retry_seconds(str(e))
+            if wait > 25 and LLM_FALLBACK_MODEL and kw.get("model") != LLM_FALLBACK_MODEL:
+                _primary_blocked_until = time.time() + wait
+                print(f"({kw.get('model')} er limit sesh, {wait / 60:.0f} min. Ekhon {LLM_FALLBACK_MODEL} e chalachhi)")
+                bus.emit("notice", level="warn",
+                         message=f"Rate limit on {kw.get('model')}; using {LLM_FALLBACK_MODEL} for now")
+                kw = {**kw, "model": LLM_FALLBACK_MODEL}
+                continue
             if attempt == 2 or wait > 25:
                 raise
             print(f"(Groq rate limit: {wait:.0f}s opekkha kore abar chesta korchi...)")

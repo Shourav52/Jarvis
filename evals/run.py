@@ -158,6 +158,11 @@ def markdown(summary, results, model):
     return "\n".join(lines) + "\n"
 
 
+def is_daily_limit(error):
+    """Groq 'per day' limit hole kichukkhon pore chalale-o hobe na; tai sathe sathe thami."""
+    return bool(re.search(r"\((?:RPD|TPD)\)|per day", error or "", re.I))
+
+
 def is_complete(all_ids, results):
     """Shudhu shob case chalar por, kono error chhara, RESULTS.md likhi (partial run mithhe 'X of X' dekhay)."""
     done = {r["id"] for r in results if not r.get("error")}
@@ -188,6 +193,9 @@ def main(argv=None):
         return 1 if problems else 0
 
     jarvis, handlers = _load_engine()
+    # Result ta ek-i model er hobe: chupchap chhoto model e jabe na
+    jarvis.LLM_FALLBACK_MODEL = ""
+    jarvis.tools_common.LLM_FALLBACK_MODEL = ""
     if args.model:
         jarvis.LLM_MODEL = args.model
     cases = [c for c in CASES if not args.only or c["cat"] in args.only.split(",")]
@@ -212,7 +220,7 @@ def main(argv=None):
             streak += 1
             run["checks"] = {}
             print(f"[{i}/{len(cases)}] {case['id']:<8} ERROR {run['error'][:260]}")
-            if streak >= 3:
+            if is_daily_limit(run["error"]) or streak >= 3:
                 results.append(run)
                 print("\nTin bar por por error: sombhoboto Groq rate limit. Kichukkhon pore (ba limit reset hole) "
                       "`python -m evals --resume --sleep 15` dao, ager pass kora case gulo abar chalbe na.")
@@ -231,7 +239,8 @@ def main(argv=None):
 
     summary = summarize(results)
     md = markdown(summary, results, jarvis.LLM_MODEL)
-    print("\n" + md)
+    if summary["scored"]:
+        print("\n" + md)
     full = not args.only and not args.limit and is_complete([c["id"] for c in CASES], results)
     if not full:
         print("Partial run: evals/RESULTS.md ar latest.json LEKHA HOYNI (partial result mithhe 'X of X' dekhay). "

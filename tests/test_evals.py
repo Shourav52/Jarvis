@@ -39,6 +39,13 @@ class CompletenessGuard(unittest.TestCase):
         self.assertFalse(evalrun.is_complete(ids, [ok("a"), ok("b"), {"id": "c", "error": "429"}]))
 
 
+class DailyLimit(unittest.TestCase):
+    def test_detects_daily_limits_only(self):
+        rpd = "Rate limit reached ... on requests per day (RPD): Limit 100, Used 100. Please try again in 14m24s."
+        self.assertTrue(evalrun.is_daily_limit(rpd))
+        self.assertFalse(evalrun.is_daily_limit("Rate limit reached on tokens per minute (TPM). try again in 6s"))
+
+
 class Scoring(unittest.TestCase):
     def test_right_tool(self):
         case = {"tools_any": ["add_note"]}
