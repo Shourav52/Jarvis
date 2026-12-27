@@ -38,5 +38,17 @@ Every event: `{seq, ts, type, ...}`.
 `tool` (phase start|end, call_id, name, args, ms, result), `level` (mic|voice, not stored),
 `speech`, `notice`, `error`, `engine`, `wake`, `system`, `ack`, `ping`.
 
-Client -> server: `{"type":"command","command":{...}}` -> `ack`.
+Client -> server: send the command object itself, e.g. `{"type":"text","text":"hello"}` -> server replies `{"type":"ack","command":"text","ok":true}`.
+`{"type":"ping"}` -> `{"type":"pong"}`. Close codes: 4401 bad/missing token, 4403 origin blocked (browsers may report 1006 when the handshake is refused).
 
+
+## History and metrics (SQLite, `data/jarvis.db`)
+
+| Method | Path | Notes |
+|---|---|---|
+| GET | `/api/history?limit=50&offset=0&q=` | Newest first. `q` searches your text and replies (literal match). |
+| GET | `/api/history/{id}` | One turn with its tool calls (args and a short result). |
+| DELETE | `/api/history` | Deletes all saved turns and tool calls. |
+| GET | `/api/metrics` | Turn count, LLM and STT median/p95 (ms), token average, tool failures, top tools, turns per day. |
+
+Set `JARVIS_HISTORY=0` to turn saving off; the endpoints then return `enabled: false`.

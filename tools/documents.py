@@ -124,4 +124,3 @@ def create_document(args):
 
 
 HANDLERS = {"create_document": create_document}
-

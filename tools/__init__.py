@@ -82,8 +82,9 @@ GROUPS = {
                "interview_mode", "prepare_email", "send_pending_email", "open_email_draft"],
         prompt="- edit_resume: to add, remove or change anything in the user's resume (e.g. 'remove the X project and add "
                "Y'). Pass what to change in `changes`, and in `details` everything known about a new project (name, "
-               "purpose, tech stack) from this conversation or files you read. If you lack details for a new item, "
-               "read_file the project's README first, or ask ONE short question. NEVER say a resume or any file was "
+               "purpose, tech stack) if the user said any. ALWAYS call edit_resume first, even when you have no details: it "
+               "reads the user's verified facts file by itself and returns NOT DONE if the project is unknown; only "
+               "then ask the user ONE short question. Never ask for details before calling it. NEVER say a resume or any file was "
                "saved, updated, created or opened unless a tool result in THIS turn says so. Files Jarvis creates are in "
                "the documents folder, never 'Downloads'. You cannot edit a Word or PDF file in place.\n"
                "- Career: write_cover_letter, tailor_resume, write_job_email, write_linkedin_post write the "

@@ -12,6 +12,7 @@ import time
 from collections import deque
 
 from tools import career, common, notes
+from tools import store as history_store
 from tools.events import bus
 
 ALLOWED_COMMANDS = ("text", "listen", "end_conversation", "mute", "unmute", "stop_speaking")
@@ -242,6 +243,29 @@ def delete_application(app_id):
     return True
 
 
+# ------------------------------------------------------------------ history / metrics
+def history_list(limit=50, offset=0, q=""):
+    st = history_store.get()
+    if st is None:
+        return {"enabled": False, "total": 0, "items": []}
+    return {"enabled": True, **st.history(limit, offset, q[:100])}
+
+
+def history_turn(turn_id):
+    st = history_store.get()
+    return st.turn(turn_id) if st else None
+
+
+def history_clear():
+    st = history_store.get()
+    return {"deleted": st.clear() if st else 0}
+
+
+def metrics():
+    st = history_store.get()
+    return {"enabled": st is not None, **(st.metrics() if st else {})}
+
+
 # ------------------------------------------------------------------ documents
 def list_documents():
     folder = common.DOCS_DIR
@@ -341,4 +365,3 @@ def build_snapshot(engine=None, history_limit=120):
     snap["settings"] = engine.get_settings() if engine else None
     snap["engine_running"] = engine is not None
     return snap
-

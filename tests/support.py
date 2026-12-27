@@ -58,5 +58,3 @@ def reset():
     common.LAST_LINKS.clear()
     common.SEEN_LINKS.clear()
     common.TURN, common.LAST_USER_TEXT = 0, ""
-
-    

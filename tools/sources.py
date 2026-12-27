@@ -131,4 +131,3 @@ def job_text(job):
             raise ValueError("The clipboard is empty. Copy the job description first.")
         return t
     return job[:6000]
-

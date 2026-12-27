@@ -35,8 +35,11 @@ load_dotenv()
 from tools import memory_prompt, run_tool, select_tools  # noqa: E402
 from tools import common as tools_common  # noqa: E402
 from tools.career import bump_interview_turn, interview_active, pending_brief, set_interview  # noqa: E402
+from tools import store as history_store  # noqa: E402
 from tools.events import bus  # noqa: E402
 from tools.files import recent_file_titles  # noqa: E402
+
+history_store.attach(bus)      # SQLite history (data/jarvis.db); JARVIS_HISTORY=0 dile bondho
 
 # ---------- Settings ----------
 SAMPLE_RATE = 16000
@@ -1202,5 +1205,3 @@ if __name__ == "__main__":
         main()
     except KeyboardInterrupt:
         print("\nBye!")
-
-        

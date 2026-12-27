@@ -10,6 +10,7 @@ from . import common, files, mail
 from .common import copy_to_clipboard, data_path, llm_write, user_format
 from .documents import create_document
 from .sheets import create_spreadsheet
+from .facts import facts_text
 from .sources import fetch_text, job_text, resume_path, resume_text
 
 USER_NAME = os.getenv("USER_NAME", "Shorov Saha")
@@ -87,7 +88,7 @@ TOOLS = [
             "on": {"type": "boolean"}, "role": {"type": "string"}}, "required": ["on"]}}},
 ]
 
-HONESTY = ("Use ONLY facts that appear in the RESUME. Never invent employers, job titles, skills, tools, "
+HONESTY = ("Use ONLY facts that appear in the RESUME or in VERIFIED FACTS (lines marked NOT built / NOT true are off limits). Never invent employers, job titles, skills, tools, "
            "degrees, dates or numbers. If the job asks for something the resume does not show, do not claim it. "
            "Do not exaggerate: no words like 'extensive', 'expert' or 'proven' unless the resume says so.")
 
@@ -107,9 +108,11 @@ TAILOR_SYSTEM = (
 
 EDIT_SYSTEM = (
     "You edit the resume of {name}. Apply ONLY the requested CHANGES and keep every other line, date and number "
-    "exactly as in the RESUME. Use only facts from the RESUME and from DETAILS (facts the user or a file gave); "
-    "never invent technologies, metrics, users or results. A project you add gets a title and 2-3 short bullets "
-    "built only from DETAILS. Keep the same sections in the same order. Output simple markdown: '# Name', one "
+    "exactly as in the RESUME. Use only facts from the RESUME, from DETAILS and from VERIFIED FACTS; lines marked "
+    "NOT built or NOT true must never appear. Never invent technologies, metrics, users, links or results. A project "
+    "you add gets a title and 2-3 short bullets built only from DETAILS or VERIFIED FACTS, with its links from there. "
+    "A project you add must have its links and 3 bullets. If the project to add is not described in DETAILS or "
+    "VERIFIED FACTS, do NOT write the resume at all: output exactly NEEDS_DETAILS and nothing else. Keep the same sections in the same order. Output simple markdown: '# Name', one "
     "contact line, '## Section' headings, bullets. Then a line '---NOTES---' and one short line saying what you "
     "removed and added.")
 
@@ -146,7 +149,7 @@ def write_cover_letter(args):
         return str(e)
     print("[Cover letter likha hocche...]")
     letter = llm_write(COVER_SYSTEM.format(name=USER_NAME),
-                       f"RESUME ({rname}):\n{resume}\n\nJOB:\n{job}\n\nNOTES FROM USER: {args.get('notes') or 'none'}")
+                       f"RESUME ({rname}):\n{resume}\n\nVERIFIED FACTS:\n{facts_text(3000)}\n\nJOB:\n{job}\n\nNOTES FROM USER: {args.get('notes') or 'none'}")
     title = f"Cover Letter {args.get('company') or ''}".strip()
     return create_document({"title": title, "content": letter, "format": _fmt(args)}) + f" Written from {rname}."
 
@@ -158,7 +161,7 @@ def tailor_resume(args):
     except ValueError as e:
         return str(e)
     print("[Resume tailor hocche...]")
-    out = llm_write(TAILOR_SYSTEM.format(name=USER_NAME), f"RESUME ({rname}):\n{resume}\n\nJOB:\n{job}", 2200)
+    out = llm_write(TAILOR_SYSTEM.format(name=USER_NAME), f"RESUME ({rname}):\n{resume}\n\nVERIFIED FACTS:\n{facts_text(3000)}\n\nJOB:\n{job}", 2200)
     doc, _, gaps = out.partition("---GAPS---")
     title = f"Resume {args.get('company') or 'tailored'}".strip()
     msg = create_document({"title": title, "content": doc.strip(), "format": _fmt(args)})
@@ -171,7 +174,8 @@ def edit_resume(args):
     if not changes:
         return "Tell me what to change in the resume."
     details = (args.get("details") or "").strip()
-    if re.search(r"\b(add|include|insert|new)\b", changes, re.I) and len(details) < 40:
+    facts = facts_text()
+    if re.search(r"\b(add|include|insert|new)\b", changes, re.I) and len(details) < 40 and len(facts) < 200:
         return ("NOT DONE: I have no real facts about the item to add, so nothing was changed. Ask the user for its "
                 "name, what it does and its tech stack (or read its README), then call edit_resume again with them in `details`.")
     try:
@@ -180,8 +184,11 @@ def edit_resume(args):
         return str(e)
     print("[Resume edit hocche...]")
     out = llm_write(EDIT_SYSTEM.format(name=USER_NAME),
-                    f"RESUME ({rname}):\n{resume}\n\nCHANGES:\n{changes}\n\nDETAILS:\n{args.get('details') or 'none'}",
-                    2600, 0.2)
+                    f"RESUME ({rname}):\n{resume}\n\nCHANGES:\n{changes}\n\nDETAILS:\n{details or 'none'}"
+                    f"\n\nVERIFIED FACTS:\n{facts}", 2600, 0.2)
+    if re.search(r"NEEDS_DETAILS|\bTODO\b|placeholder", out, re.I):
+        return ("NOT DONE: that project is not in the verified facts file and no details were given. Ask the user for "
+                "its name, what it does and its tech stack, or tell them to add it to data/profile_facts.md.")
     doc, _, notes = out.partition("---NOTES---")
     if len(doc.strip()) < 200:
         return "I could not rebuild the resume text, nothing was saved."
@@ -217,6 +224,9 @@ def write_linkedin_post(args):
             facts += "\n\nPROJECT FILE:\n" + files._extract(path, os.path.splitext(path)[1].lower())[:3000]
     # Shudhu topic er sathe milano memory (noile Jarvis er kotha cat er post e dhuke jay)
     mem = "\n".join(l for l in _memory_lines() if topic_words & set(re.findall(r"[a-z]{4,}", l.lower())))
+    verified = facts_text(3500)
+    if topic_words & set(re.findall(r"[a-z]{4,}", verified.lower())):
+        mem += "\n" + verified
     if len(facts.strip()) + len(mem) < 100:
         return ("I only know the project's name, not what it does, and I will not invent details. Ask the user for "
                 "the tech stack, what it does and one thing they learned (they can also say 'remember that my "

@@ -20,6 +20,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 import api_core
 from tools import career
+from tools import store as history_store
 from tools.events import bus
 
 ENGINE_COMMANDS = {"text", "listen", "end_conversation"}     # engine na thakle chole na
@@ -150,6 +151,7 @@ def create_app(token, engine_enabled=True, engine_module=None):
         bus.unsubscribe(sub)
         bus.shutdown = True
 
+    history_store.attach(bus)
     app = FastAPI(title="Jarvis API", version=engine_version(), lifespan=lifespan)
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1"])
     app.add_middleware(CORSMiddleware, allow_origins=api_core.allowed_origins(),
@@ -272,6 +274,26 @@ def create_app(token, engine_enabled=True, engine_module=None):
             raise HTTPException(status_code=404, detail="application not found")
         return {"ok": True}
 
+    # history + metrics ----------------------------------------------------------------
+    @api.get("/history")
+    def history(limit: int = 50, offset: int = 0, q: str = ""):
+        return api_core.history_list(limit, offset, q)
+
+    @api.get("/history/{turn_id}")
+    def history_turn(turn_id: int):
+        turn = api_core.history_turn(turn_id)
+        if turn is None:
+            raise HTTPException(status_code=404, detail="turn not found")
+        return turn
+
+    @api.delete("/history")
+    def history_clear():
+        return api_core.history_clear()
+
+    @api.get("/metrics")
+    def metrics():
+        return api_core.metrics()
+
     # documents + settings -----------------------------------------------------------
     @api.get("/documents")
     def documents():
@@ -380,5 +402,3 @@ def main():
 
 if __name__ == "__main__":
     main()
-
-    

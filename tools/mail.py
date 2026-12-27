@@ -198,6 +198,7 @@ MAIL_SCRIPT = """on run argv
     set theTo to item 3 of argv
     set thePath to item 4 of argv
     set theFrom to item 5 of argv
+    set attachedOk to "none"
     tell application "Mail"
         set m to make new outgoing message with properties {subject:theSubject, content:theBody & return & return, visible:true}
         if theFrom is not "" then
@@ -207,10 +208,18 @@ MAIL_SCRIPT = """on run argv
         end if
         tell m
             if theTo is not "" then make new to recipient at end of to recipients with properties {address:theTo}
-            if thePath is not "" then make new attachment with properties {file name:thePath} at after the last paragraph
+            if thePath is not "" then
+                try
+                    make new attachment with properties {file name:thePath} at after the last paragraph
+                    set attachedOk to "attached"
+                on error
+                    set attachedOk to "failed"
+                end try
+            end if
         end tell
         activate
     end tell
+    return attachedOk
 end run"""
 
 
@@ -249,7 +258,7 @@ def _open_in_mail_app(p):
             err = ("Mac blocked it. Allow Terminal (or VS Code) under System Settings > Privacy & Security > "
                    "Automation > Mail, then try again")
         return False, err
-    return True, ""
+    return True, r.stdout.strip()          # "attached" / "failed" / "none"
 
 
 def open_email_draft(args):
@@ -263,8 +272,15 @@ def open_email_draft(args):
         ok, err = _open_in_mail_app(p)
         if ok:
             print("[Mail app compose opened]")
-            return ("The Mail app has the draft" + (" with the resume attached" if p["attach"] else "")
-                    + ". Please review and press Send yourself.")
+            if not p["attach"]:
+                return "The Mail app has the draft. Please review and press Send yourself."
+            if err == "attached":
+                print("[Resume attach holo]")
+                return "The Mail app has the draft with the resume attached. Please review and press Send yourself."
+            launch(p["attach"], reveal=True)
+            print("(Resume attach hoyni: Finder e dekhachhi, drag koro)")
+            return ("The Mail app has the draft, but the resume could NOT be attached automatically. It is shown in "
+                    "Finder: drag it into the email. Do not say it is attached. Please press Send yourself.")
         print(f"(Mail app khola gelo na: {err})")
         fallback = f" The Mail app could not be used ({err[:110]}), so I opened Gmail instead."
     else:
