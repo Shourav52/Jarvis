@@ -1,5 +1,7 @@
 # Jarvis
 
+[![CI](https://github.com/Shourav52/Jarvis/actions/workflows/ci.yml/badge.svg)](https://github.com/Shourav52/Jarvis/actions/workflows/ci.yml)
+
 A voice assistant for my Mac that does real work (notes, files, documents, job-search help) and is built so it cannot quietly lie about what it did.
 
 I built it solo as a Software Engineering student. The interesting part is not the voice. It is the **safety design and the eval suite** around a tool-calling LLM.
