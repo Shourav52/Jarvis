@@ -54,7 +54,9 @@ GROUPS = {
     "sheets": dict(
         pattern=r"\b(spreadsheets?|excel|xlsx|sheet|table|expenses|budget)\b",
         tools=["create_spreadsheet"],
-        prompt="- create_spreadsheet: from table data the user gives or that you research. Reply with ONE short sentence after."),
+        prompt="- create_spreadsheet: from table data the user gives or that you research. If the user gave no columns "
+               "(e.g. 'a spreadsheet to track expenses'), choose sensible columns yourself and create it right away; "
+               "do not ask. Reply with ONE short sentence after."),
     "notes": dict(
         pattern=r"\b(tasks?|to-?dos?|notes?|remind\w*|remember|forget|delete|done|complete\w*|list|how many|clear|plan|plans|schedule|agenda)\b",
         tools=["add_note", "list_notes", "add_task", "list_tasks", "complete_task",
@@ -62,7 +64,8 @@ GROUPS = {
         prompt="- Tasks: add_task for any task, to-do, or reminder item; add_note only when the user says note. "
                "NEVER state how many tasks or notes there are, or what they say, from memory: call list_tasks or "
                "list_notes first and use its count. To delete ALL notes, ask yes/no first, then delete_notes "
-               "with all=true and confirm=true. Use remember/forget only when explicitly asked."),
+               "with all=true and confirm=true. Use remember/forget only when explicitly asked. 'Forget that ...' or 'stop "
+               "remembering ...' means the forget tool (never delete_notes); delete_notes is only for NOTES."),
     "files": dict(
         pattern=r"\b(files?|resume|cv|summar\w+|read|find|folder|downloads?|desktop)\b|"
                 r"\b(open|show)\b.*\b(pdf|docx?|word|powerpoint|pptx?|excel|xlsx|presentation|spreadsheet|document)\b",
@@ -86,7 +89,9 @@ GROUPS = {
                "reads the user's verified facts file by itself and returns NOT DONE if the project is unknown; only "
                "then ask the user ONE short question. Never ask for details before calling it. NEVER say a resume or any file was "
                "saved, updated, created or opened unless a tool result in THIS turn says so. Files Jarvis creates are in "
-               "the documents folder, never 'Downloads'. You cannot edit a Word or PDF file in place.\n"
+               "the documents folder, never 'Downloads'. You cannot edit a Word or PDF file in place. A QUESTION about the past "
+               "('did you save my resume?', 'is it updated?') is NOT a request: do not call edit_resume; answer only from "
+               "tool results in this conversation, and if none ran say you haven't saved anything.\n"
                "- Career: write_cover_letter, tailor_resume, write_job_email, write_linkedin_post write the "
                "document themselves from the user's resume. job = a link, the word 'clipboard' (user copied the "
                "job text), or a short description. Format docx unless the user says pdf. After one of them reply "
